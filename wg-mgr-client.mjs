@@ -241,7 +241,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
       applyConf({ dataO:msgO, mustRestartVpn:false });
     });
     wsO.addEventListener('close', ({ code }) => reconnect(`WebSocket to ${clientHttpsHost} closed (${code})`));
-    wsO.addEventListener('error', ({ message }) => reconnect(`WebSocket to ${clientHttpsHost} failed ${message ?? ''}`));
+    wsO.addEventListener('error', ({ message }) => reconnect(`WebSocket to ${clientHttpsHost} failed${message ? `: ${message}` : ''}`));
   };
 
   const updateLive = () => {
