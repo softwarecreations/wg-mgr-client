@@ -28,7 +28,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
 
 ( () => { // wrapped for uglify-js
   const lastBackupTsM = new Map();
-  let allConfigHash = '';
+  let allConfigHash='', vpnName='';
   const urlFilePath = __dirname + '/wg-mgr-client.url';
   const clientHttpsUrl = fs.readFileSync(urlFilePath).toString().split('\n')[0].trim();
   const clientHttpsHost = clientHttpsUrl.match(/(https?:\/\/[^/]+)/)[1];
@@ -96,46 +96,48 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     return `${getUpdatedS()}\n` + expA.join('\n');
   };
 
+  const restartVpnAndRelatedServicesP = async () => {
+    for (let i=0; i<3; ++i) {
+      await runInteractivelyP('systemctl', ['restart', `wg-quick@wg_${vpnName}.service`]);
+      // wait for a successful ping
+      let [ _retCode, outA ] = await getCmdDataP('ping', ['-i', '0.5', '-W', '2', '-c', '5', 'wg-router'], { filterOnly:'bytes from', until:'bytes from', verbosity:1 });
+      if (outA.length!==0) break;
+      await sleepP(1000);
+    }
+    // restart services that are affected by VPN
+    const [ _retCode, haveServicesA, _errA ] = await getCmdDataP('systemctl', ['list-units', '--all'], { capture:/([\w-]+)\.service/, verbosity:1, passthru:false });
+    const restartServicesA = haveServicesA.filter( haveService => otherPossibleServicesA.includes(haveService) );
+    const restartNotNginxServicesA = restartServicesA.filter( haveService => haveService!=='nginx' );
+    if (restartNotNginxServicesA.length!==0) await getCmdDataP('systemctl', ['restart'].concat(restartNotNginxServicesA), { verbosity:0, rejectOnError:false });
+    if (restartServicesA.includes('nginx')) {
+      const exitCode = await runInteractivelyP('nginx', ['-t'], { rejectOnError:false });
+      if (exitCode===0) await getCmdDataP('systemctl', ['restart', 'nginx'], { verbosity:0, rejectOnError:false });
+    }
+    if (restartServicesA.length!==0) {
+      await sleepP(1000);
+      await Promise.all( restartServicesA.map( async serviceName => {
+        const [ isActiveRetCode ] = await getCmdDataP('systemctl', ['is-active'].concat(serviceName), { verbosity:0, rejectOnError:false, passthru:false } );
+        if (isActiveRetCode===0) {
+          console.log(colors.green(`${serviceName} restarted successfully and is active`));
+        } else {
+          console.error(colors.red(`${serviceName} failed to restart and is stopped`));
+          await runInteractivelyP('systemctl', ['status', '--no-pager'].concat(serviceName), { verbosity:0, rejectOnError:false } );
+        }
+      }));
+    }
+  };
+
   let checkedCount = 0;
   const checkForUpdatesP = async () => {
     const { attempts, dataO } = await getDataOP();
-    const { nameLabel, vpnName, vpnIp, PrivateKey, MTU, serverName, serverVpnIp, serverFQDN, serverPublicKey, ListenPort, otherNodeIpsA, otherNodeNamesA, otherNodeNameLabelsA, ipHostsA, PersistentKeepalive, extraO={} } = dataO;
-    const restartVpnAndRelatedServicesP = async () => {
-      for (let i=0; i<3; ++i) {
-        await runInteractivelyP('systemctl', ['restart', `wg-quick@wg_${vpnName}.service`]);
-        // wait for a successful ping
-        let [ _retCode, outA ] = await getCmdDataP('ping', ['-i', '0.5', '-W', '2', '-c', '5', 'wg-router'], { filterOnly:'bytes from', until:'bytes from', verbosity:1 });
-        if (outA.length!==0) break;
-        await sleepP(1000);
-      }
-      // restart services that are affected by VPN
-      const [ _retCode, haveServicesA, _errA ] = await getCmdDataP('systemctl', ['list-units', '--all'], { capture:/([\w-]+)\.service/, verbosity:1, passthru:false });
-      const restartServicesA = haveServicesA.filter( haveService => otherPossibleServicesA.includes(haveService) );
-      const restartNotNginxServicesA = restartServicesA.filter( haveService => haveService!=='nginx' );
-      if (restartNotNginxServicesA.length!==0) await getCmdDataP('systemctl', ['restart'].concat(restartNotNginxServicesA), { verbosity:0, rejectOnError:false });
-      if (restartServicesA.includes('nginx')) {
-        const exitCode = await runInteractivelyP('nginx', ['-t'], { rejectOnError:false });
-        if (exitCode===0) await getCmdDataP('systemctl', ['restart', 'nginx'], { verbosity:0, rejectOnError:false });
-      }
-      if (restartServicesA.length!==0) {
-        await sleepP(1000);
-        await Promise.all( restartServicesA.map( async serviceName => {
-          const [ isActiveRetCode ] = await getCmdDataP('systemctl', ['is-active'].concat(serviceName), { verbosity:0, rejectOnError:false, passthru:false } );
-          if (isActiveRetCode===0) {
-            console.log(colors.green(`${serviceName} restarted successfully and is active`));
-          } else {
-            console.error(colors.red(`${serviceName} failed to restart and is stopped`));
-            await runInteractivelyP('systemctl', ['status', '--no-pager'].concat(serviceName), { verbosity:0, rejectOnError:false } );
-          }
-        }));
-      }
-    };
+    const { nameLabel, vpnIp, PrivateKey, MTU, serverName, serverVpnIp, serverFQDN, serverPublicKey, ListenPort, otherNodeIpsA, otherNodeNamesA, otherNodeNameLabelsA, ipHostsA, PersistentKeepalive, extraO={} } = dataO;
     if (dataO.hasChanged===false) {
       const verbosity = checkedCount < 3 ? 3 : 1;
       if (verbosity >= 3) console.log(`${getDateS()} No changes reported.`);
       return pingAndRestartVpnIfNecessaryP(verbosity);
     }
     allConfigHash = dataO.allConfigHash;
+    vpnName = dataO.vpnName;
     // write out extraO and appsO files
     const envDir = path.join(__dirname, 'env');
     mkdirIfNotExists(envDir);
