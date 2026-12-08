@@ -139,12 +139,13 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     // write out extraO and appsO files
     const envDir = path.join(__dirname, 'env');
     mkdirIfNotExists(envDir);
+    let updatedEnvFileCount = 0;
     extraO.custsA.forEach( ({ custName, custEnvO }) => {
       const { appsO={} } = custEnvO;
       delete custEnvO.appsO;
       const custEnvDir = path.join(envDir, custName);
       mkdirIfNotExists(custEnvDir);
-      fileReplaceContents(path.join(custEnvDir, 'host_vars.sh'), makeBashStringExportingEnvVars(custEnvO));
+      updatedEnvFileCount += fileReplaceContents(path.join(custEnvDir, 'host_vars.sh'), makeBashStringExportingEnvVars(custEnvO));
       Object.entries(appsO).forEach( ([ appName, fullAppExtraO ]) => {
         // const { backblazeO } = fullAppExtraO;
         // if (backblazeO) {
@@ -157,7 +158,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
         //   });
         // }
         const appExtraO = Object.withoutKeys(fullAppExtraO, 'backblazeO');
-        fileReplaceContents(path.join(custEnvDir, `${appName}_vars.sh`), makeBashStringExportingEnvVars(appExtraO))
+        updatedEnvFileCount += fileReplaceContents(path.join(custEnvDir, `${appName}_vars.sh`), makeBashStringExportingEnvVars(appExtraO))
      });
     });
     // the rest is VPN related
@@ -180,7 +181,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     const updatedEtcHosts = fileReplaceSubstringBetweenComments('/etc/hosts', `wg_${vpnName}`, wgHostsS, 'append');
     const shouldRestartVpn = updatedVpnConf || attempts > 1 || ++checkedCount===1;
     if (shouldRestartVpn) restartVpnAndRelatedServicesP(); else pingAndRestartVpnIfNecessaryP(3);
-    if (!updatedVpnConf && !updatedEtcHosts) console.log(`${getDateS()} - Up to date. No changes made.`);
+    if (!updatedVpnConf && !updatedEtcHosts && updatedEnvFileCount===0) console.log(`${getDateS()} - Up to date. No changes made.`);
   };
 
   const pingAndRestartVpnIfNecessaryP = async (verbosity=3) => {
