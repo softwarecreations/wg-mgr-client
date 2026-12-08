@@ -245,8 +245,8 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     process.exit(1);
   };
 
-  const mongoshP = async (label, dbName) => {
-    if (dbName.indexOf('<')>-1 || dbName.indexOf('>')>-1) throw new Error(`Provide an actual dbname.`);
+  const mongoshP = async (label, dbName, mongoshArgsA=[]) => { // mongoshArgsA are passed through to mongosh, eg --quiet --eval '...'
+    if (dbName && dbName.includes('<') || dbName.includes('>')) throw new Error(`Provide an actual dbname.`);
     const { dataO } = await getDataOP();
     const { otherNodeIpsA, otherNodeLabelsA } = dataO;
     const otherNodeIndex = otherNodeLabelsA.indexOf(label);
@@ -254,27 +254,28 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     const otherNodeIp = otherNodeIpsA[otherNodeIndex];
     const paramsA = ['--host', `${otherNodeIp}:27017`];
     if (dbName) paramsA.push(dbName);
-    spawn('mongosh', paramsA, { stdio: 'inherit' });
+    paramsA.push(...mongoshArgsA);
+    spawn('mongosh', paramsA, { stdio: 'inherit' }).on('exit', code => process.exit(code ?? 1)); // mongosh's exit code, so a failing --eval fails the wgmc command
   };
 
   const argsA = process.argv.slice(process.argv.findIndex( s => !s.endsWith('node') && !s.endsWith('.mjs') ));
-  const [ argCmd, argParam0, argParam1 ] = argsA;
+  const [ argCmd, argParam0, argParam1, ...argRestA ] = argsA;
 
   const isolatedUsageA = [ 'update', 'updateLive' ];
   const showUsageHintsP = async () => {
     const { dataO } = await getDataOP();
     const { isolation, otherNodeIpsA, otherNodeLabelsA } = dataO;
     const usageA = isolation ? isolatedUsageA : ( isolatedUsageA
-      .concat(otherNodeLabelsA.map( label => `mongosh  ${label} <dbname>` ))
+      .concat(otherNodeLabelsA.map( label => `mongosh  ${label} <dbname> [mongosh args, eg --quiet --eval '...']` ))
       .concat(otherNodeLabelsA.map( label => `mongoenv ${label} <dbname>` ))
     );
     process.stderr.write('Usage:\n' + usageA.map( cmd => `  wgmc ${cmd}\n` ).join(''));
   };
 
   switch (argCmd) {
-    case 'update'    : checkForUpdatesP();                    break;
-    case 'updateLive': updateLive();                          break;
-    case 'mongosh'   : mongoshP(       argParam0, argParam1); break;
-    default          : showUsageHintsP();                     break;
+    case 'update'    : checkForUpdatesP();                       break;
+    case 'updateLive': updateLive();                             break;
+    case 'mongosh'   : mongoshP(argParam0, argParam1, argRestA); break;
+    default          : showUsageHintsP();                        break;
   }
 })();
