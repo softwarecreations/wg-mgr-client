@@ -7,10 +7,13 @@ import { getCmdDataP } from 'esc-get-cmd-data-passthru-async';
 import { runInteractivelyP } from 'esc-get-interactive-cmd-result-async';
 import { colors } from 'esc-colors';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 const __dirname = path.dirname(new URL(import.meta.url).pathname);
 const otherPossibleServicesA = [ 'ssh', 'nginx', 'mongod' ]; // they don't need to be installed on all systems, do not edit for specific systems.
+const prodKeepRunningServicesA = [ 'nginx', 'mongod' ]; // updateLive on a host whose name contains prod doesn't restart these once up for maxProdRestartUptimeSecs, so users aren't disrupted. The webapp is never restarted by us.
+const maxProdRestartUptimeSecs = 100; // up to this uptime we're still booting, so restarting disrupts nobody
 const addPropertyF   = (type,name,x) => { if (type[name]===undefined) type[name]=x; else showError(new Error(`${type.name}.${name} already exists.`)); };
 addPropertyF(Object, 'get', o => o!==null && typeof o==='object' ? o : showError(new Error(`Expected object, but it was:${fancyTypeof(o,1)}`)) );
 addPropertyF(Object, 'getKeys', o => Object.keys(Object.get(o)) );
@@ -28,7 +31,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
 
 ( () => { // wrapped for uglify-js
   const lastBackupTsM = new Map();
-  let configHash='', vpnName='', appliedConfCount=0;
+  let configHash='', vpnName='', appliedConfCount=0, isLive=false;
   const urlFilePath = __dirname + '/wg-mgr-client.url';
   const clientHttpsUrl = fs.readFileSync(urlFilePath).toString().split('\n')[0].trim();
   const clientHttpsHost = clientHttpsUrl.match(/(https?:\/\/[^/]+)/)[1];
@@ -98,6 +101,8 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     return `${getUpdatedS()}\n` + expA.join('\n');
   };
 
+  const getMustNotDisruptProd = () => isLive && os.hostname().includes('prod') && os.uptime() > maxProdRestartUptimeSecs;
+
   const restartVpnAndRelatedServicesP = async () => {
     for (let i=0; i<3; ++i) {
       await runInteractivelyP('systemctl', ['restart', `wg-quick@wg_${vpnName}.service`]);
@@ -108,7 +113,10 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     }
     // restart services that are affected by VPN
     const [ _retCode, haveServicesA, _errA ] = await getCmdDataP('systemctl', ['list-units', '--all'], { capture:/([\w-]+)\.service/, verbosity:1, passthru:false });
-    const restartServicesA = haveServicesA.filter( haveService => otherPossibleServicesA.includes(haveService) );
+    const keepRunningServicesA = getMustNotDisruptProd() ? prodKeepRunningServicesA : [];
+    const restartServicesA = haveServicesA.filter( haveService => otherPossibleServicesA.includes(haveService) && !keepRunningServicesA.includes(haveService) );
+    const keptRunningServicesA = haveServicesA.filter( haveService => keepRunningServicesA.includes(haveService) );
+    if (keptRunningServicesA.length!==0) console.log(colors.yellow(`Prod: not restarting ${keptRunningServicesA.join(', ')} so users aren't disrupted, restart manually if needed.`));
     const restartNotNginxServicesA = restartServicesA.filter( haveService => haveService!=='nginx' );
     if (restartNotNginxServicesA.length!==0) await getCmdDataP('systemctl', ['restart'].concat(restartNotNginxServicesA), { verbosity:0, rejectOnError:false });
     if (restartServicesA.includes('nginx')) {
@@ -158,6 +166,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
         updatedEnvFileCount += fileReplaceContents(path.join(custEnvDir, `${appName}_vars.sh`), makeBashStringExportingEnvVars(appExtraO))
      });
     });
+    if (updatedEnvFileCount!==0 && getMustNotDisruptProd()) console.log(colors.yellow('Prod: env vars updated, the webapp uses them once a sysadmin restarts it.'));
     // the rest is VPN related
     const outA = getAutoGenA(dataO).concat(['[Interface]', `#My (client IP and key) - ${nameLabel}`, `Address = ${vpnIp}/32`, `PrivateKey = ${PrivateKey}`]);
     if (MTU) outA.push(`MTU = ${MTU}`);
@@ -236,6 +245,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
   };
 
   const updateLive = () => {
+    isLive = true;
     connectWs(0);
     setInterval( () => vpnName && pingAndRestartVpnIfNecessaryP(1), vpnPingCheckIntervalMs); // the WebSocket goes to the public hostname, it doesn't tell us if the VPN works
   };
