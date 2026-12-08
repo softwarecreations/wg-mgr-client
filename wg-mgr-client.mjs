@@ -12,8 +12,9 @@ import path from 'path';
 import { spawn } from 'child_process';
 const __dirname = path.dirname(new URL(import.meta.url).pathname);
 const otherPossibleServicesA = [ 'ssh', 'nginx', 'mongod' ]; // they don't need to be installed on all systems, do not edit for specific systems.
-const prodKeepRunningServicesA = [ 'nginx', 'mongod' ]; // updateLive on a host whose name contains prod doesn't restart these once up for maxProdRestartUptimeSecs, so users aren't disrupted. The webapp is never restarted by us.
+const prodKeepRunningServicesA = [ 'mongod' ]; // updateLive on a host whose name contains prod doesn't restart these once up for maxProdRestartUptimeSecs, so users aren't disrupted. The webapp is never restarted by us.
 const maxProdRestartUptimeSecs = 100; // up to this uptime we're still booting, so restarting disrupts nobody
+const mustReloadNginx = /demo|prod/.test(os.hostname()); // users are on demo and prod, a reload lets nginx finish their requests. reload-or-restart also starts a stopped nginx.
 const addPropertyF   = (type,name,x) => { if (type[name]===undefined) type[name]=x; else showError(new Error(`${type.name}.${name} already exists.`)); };
 addPropertyF(Object, 'get', o => o!==null && typeof o==='object' ? o : showError(new Error(`Expected object, but it was:${fancyTypeof(o,1)}`)) );
 addPropertyF(Object, 'getKeys', o => Object.keys(Object.get(o)) );
@@ -121,7 +122,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     if (restartNotNginxServicesA.length!==0) await getCmdDataP('systemctl', ['restart'].concat(restartNotNginxServicesA), { verbosity:0, rejectOnError:false });
     if (restartServicesA.includes('nginx')) {
       const exitCode = await runInteractivelyP('nginx', ['-t'], { rejectOnError:false });
-      if (exitCode===0) await getCmdDataP('systemctl', ['restart', 'nginx'], { verbosity:0, rejectOnError:false });
+      if (exitCode===0) await getCmdDataP('systemctl', [mustReloadNginx ? 'reload-or-restart' : 'restart', 'nginx'], { verbosity:0, rejectOnError:false });
     }
     if (restartServicesA.length!==0) {
       await sleepP(1000);
