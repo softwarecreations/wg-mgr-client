@@ -1,5 +1,5 @@
 [Unit]
-Description=Wireguard VPN config manager persistent - Client
+Description=Wireguard VPN config manager live (WebSocket push) - Client
 After=local-fs.target nss-lookup.target network-online.target
 #cannot say Before=wg or nginx etc because wg-mgr-client needs to restart those IF they exist and IF it's necessary to restart them. Systemd will get stuck if you say this must run Before them.
 
@@ -8,11 +8,11 @@ Type=simple
 User=root
 WorkingDirectory=/opt/wg-mgr-client
 Environment="PATH=/root/.volta/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=/bin/bash -c 'exec node /opt/wg-mgr-client/wg-mgr-client*.mjs updateEveryMinute'
+ExecStart=/bin/bash -c 'exec node /opt/wg-mgr-client/wg-mgr-client*.mjs updateLive'
 Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 
-# wgcService=wg-mgr-client-update-every-minute; cd /opt/wg-mgr-client/; npm i; ln -s /opt/wg-mgr-client/$wgcService.service /etc/systemd/system/; systemctl enable $wgcService; systemctl start $wgcService; sleep 1; systemctl status $wgcService
+# wgcService=wg-mgr-client-live; cd /opt/wg-mgr-client/; npm i; ln -s /opt/wg-mgr-client/$wgcService.service /etc/systemd/system/; systemctl enable $wgcService; systemctl start $wgcService; sleep 1; systemctl status $wgcService

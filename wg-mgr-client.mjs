@@ -28,15 +28,17 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
 
 ( () => { // wrapped for uglify-js
   const lastBackupTsM = new Map();
-  let allConfigHash='', vpnName='';
+  let configHash='', vpnName='', appliedConfCount=0;
   const urlFilePath = __dirname + '/wg-mgr-client.url';
   const clientHttpsUrl = fs.readFileSync(urlFilePath).toString().split('\n')[0].trim();
   const clientHttpsHost = clientHttpsUrl.match(/(https?:\/\/[^/]+)/)[1];
+  const wsConnectTimeoutMs = 30_000, maxWsReconnectDelayMs = 60_000, maxWsReconnectJitterMs = 5_000, vpnPingCheckIntervalMs = 60_000;
+  const maxSilentServerPingIntervals = 2.5; // reconnect when the server sent nothing for this many of its ping intervals
 
   const tryGetDataOP = async () => {
     try {
       const randomString = generatePassword(100+Math.random()*100); // protect against BREACH SSL attack
-      const url = `${clientHttpsUrl}?ifHashChanged=${allConfigHash}&r=${randomString}`;
+      const url = `${clientHttpsUrl}?configHash=${configHash}&r=${randomString}`;
       const response = await fetch(url);
       if (response.status!==200) {
         if (response.status===403) throw new Error(`Forbidden, invalid path. Fix ${urlFilePath}`);
@@ -127,17 +129,10 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     }
   };
 
-  let checkedCount = 0;
-  const checkForUpdatesP = async () => {
-    const { attempts, dataO } = await getDataOP();
-    const { nameLabel, vpnIp, PrivateKey, MTU, serverName, serverVpnIp, serverFQDN, serverPublicKey, ListenPort, otherNodeIpsA, otherNodeNamesA, otherNodeNameLabelsA, ipHostsA, PersistentKeepalive, extraO={} } = dataO;
-    if (dataO.hasChanged===false) {
-      const verbosity = checkedCount < 3 ? 3 : 1;
-      if (verbosity >= 3) console.log(`${getDateS()} No changes reported.`);
-      return pingAndRestartVpnIfNecessaryP(verbosity);
-    }
-    allConfigHash = dataO.allConfigHash;
+  const applyConf = ({ dataO, mustRestartVpn }) => {
+    const { nameLabel, vpnIp, PrivateKey, MTU, serverName, serverVpnIp, serverFQDN, serverPublicKey, ListenPort, otherNodeIpsA, otherNodeNameLabelsA, ipHostsA, PersistentKeepalive, extraO={} } = dataO;
     vpnName = dataO.vpnName;
+    configHash = dataO.configHash;
     // write out extraO and appsO files
     const envDir = path.join(__dirname, 'env');
     mkdirIfNotExists(envDir);
@@ -181,9 +176,14 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     // update /etc/hosts
     const wgHostsS = `${getUpdatedS('automatically for wg-mgr-client ')}\n${padTableA(ipHostsA)}`;
     const updatedEtcHosts = fileReplaceSubstringBetweenComments('/etc/hosts', `wg_${vpnName}`, wgHostsS, 'append');
-    const shouldRestartVpn = updatedVpnConf || attempts > 1 || ++checkedCount===1;
-    if (shouldRestartVpn) restartVpnAndRelatedServicesP(); else pingAndRestartVpnIfNecessaryP(3);
+    const isFirstConf = ++appliedConfCount===1;
+    if (updatedVpnConf || mustRestartVpn || isFirstConf) restartVpnAndRelatedServicesP(); else pingAndRestartVpnIfNecessaryP(3);
     if (!updatedVpnConf && !updatedEtcHosts && updatedEnvFileCount===0) console.log(`${getDateS()} - Up to date. No changes made.`);
+  };
+
+  const checkForUpdatesP = async () => {
+    const { attempts, dataO } = await getDataOP();
+    applyConf({ dataO, mustRestartVpn:attempts > 1 });
   };
 
   const pingAndRestartVpnIfNecessaryP = async (verbosity=3) => {
@@ -196,9 +196,48 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     }
   };
 
-  const checkForUpdatesEveryMinute = async () => {
-    await checkForUpdatesP();
-    setTimeout(checkForUpdatesEveryMinute, 60000);
+  // the server sends our conf when we connect (if configHash differs) and pings us, we reconnect when it goes silent
+  const connectWs = failedConnectCount => {
+    const wsO = new WebSocket(`${clientHttpsUrl.replace(/^http/, 'ws')}?configHash=${configHash}`);
+    let serverPingIntervalMs=wsConnectTimeoutMs, silenceTimeout=null, hasReceivedMsg=false, hasEnded=false;
+    const reconnect = reasonS => {
+      if (hasEnded) return;
+      hasEnded = true;
+      clearTimeout(silenceTimeout);
+      wsO.close();
+      const nextFailedConnectCount = hasReceivedMsg ? 0 : failedConnectCount + 1;
+      const reconnectDelayMs = Math.min(maxWsReconnectDelayMs, 1_000 * 2 ** nextFailedConnectCount) + Math.random() * maxWsReconnectJitterMs; // jitter, so clients don't all reconnect at once after a server restart
+      console.error(`${getDateS()} ${reasonS}, reconnecting in ${(reconnectDelayMs / 1_000).toFixed(1)}s`);
+      setTimeout( () => connectWs(nextFailedConnectCount), reconnectDelayMs);
+    };
+    const waitForMsg = waitMs => {
+      clearTimeout(silenceTimeout);
+      silenceTimeout = setTimeout( () => reconnect(`Nothing from ${clientHttpsHost} in ${waitMs / 1_000}s`), waitMs);
+    };
+    waitForMsg(wsConnectTimeoutMs);
+    wsO.addEventListener('message', ({ data }) => {
+      hasReceivedMsg = true;
+      let msgO = null;
+      try {
+        msgO = JSON.parse(data);
+      } catch (err) {
+        return reconnect(`Invalid JSON from ${clientHttpsHost}: ${err.message}`);
+      }
+      if (msgO.type==='conf') serverPingIntervalMs = msgO.serverPingIntervalMs;
+      waitForMsg(serverPingIntervalMs * maxSilentServerPingIntervals);
+      if (msgO.type==='ping') return wsO.send(JSON.stringify({ type:'pong', pingCount:msgO.pingCount }));
+      if (msgO.type!=='conf') return;
+      if (!msgO.hasChanged) return console.log(`${getDateS()} Connected to ${clientHttpsHost}, config is up to date.`);
+      console.log(`${getDateS()} Connected to ${clientHttpsHost}, got new config.`);
+      applyConf({ dataO:msgO, mustRestartVpn:false });
+    });
+    wsO.addEventListener('close', ({ code }) => reconnect(`WebSocket to ${clientHttpsHost} closed (${code})`));
+    wsO.addEventListener('error', ({ message }) => reconnect(`WebSocket to ${clientHttpsHost} failed ${message ?? ''}`));
+  };
+
+  const updateLive = () => {
+    connectWs(0);
+    setInterval( () => vpnName && pingAndRestartVpnIfNecessaryP(1), vpnPingCheckIntervalMs); // the WebSocket goes to the public hostname, it doesn't tell us if the VPN works
   };
 
   const exitError = msg => {
@@ -221,7 +260,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
   const argsA = process.argv.slice(process.argv.findIndex( s => !s.endsWith('node') && !s.endsWith('.mjs') ));
   const [ argCmd, argParam0, argParam1 ] = argsA;
 
-  const isolatedUsageA = [ 'update', 'updateEveryMinute' ];
+  const isolatedUsageA = [ 'update', 'updateLive' ];
   const showUsageHintsP = async () => {
     const { dataO } = await getDataOP();
     const { isolation, otherNodeIpsA, otherNodeLabelsA } = dataO;
@@ -233,9 +272,9 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
   };
 
   switch (argCmd) {
-    case 'update'           : checkForUpdatesP();                    break;
-    case 'updateEveryMinute': checkForUpdatesEveryMinute();          break;
-    case 'mongosh'          : mongoshP(       argParam0, argParam1); break;
-    default                 : showUsageHintsP();                     break;
+    case 'update'    : checkForUpdatesP();                    break;
+    case 'updateLive': updateLive();                          break;
+    case 'mongosh'   : mongoshP(       argParam0, argParam1); break;
+    default          : showUsageHintsP();                     break;
   }
 })();
