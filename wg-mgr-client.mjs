@@ -12,9 +12,10 @@ import path from 'path';
 import { spawn } from 'child_process';
 const __dirname = path.dirname(new URL(import.meta.url).pathname);
 const otherPossibleServicesA = [ 'ssh', 'nginx', 'mongod' ]; // they don't need to be installed on all systems, do not edit for specific systems.
-const prodKeepRunningServicesA = [ 'mongod' ]; // updateLive on a host whose name contains prod doesn't restart these once up for maxProdRestartUptimeSecs, so users aren't disrupted. The webapp is never restarted by us.
-const maxProdRestartUptimeSecs = 100; // up to this uptime we're still booting, so restarting disrupts nobody
-const mustReloadNginx = /demo|prod/.test(os.hostname()); // users are on demo and prod, a reload lets nginx finish their requests. reload-or-restart also starts a stopped nginx.
+const isUsersHost = /prod|demo/.test(os.hostname()); // users are on hosts whose name contains prod or demo, we avoid disrupting them
+const usersHostKeepRunningServicesA = [ 'mongod' ]; // updateLive on a users host doesn't restart these once up for maxUsersHostRestartUptimeSecs. The webapp is never restarted by us.
+const maxUsersHostRestartUptimeSecs = 100; // up to this uptime we're still booting, so restarting disrupts nobody
+const mustReloadNginx = isUsersHost; // a reload lets nginx finish users' requests. reload-or-restart also starts a stopped nginx.
 const addPropertyF   = (type,name,x) => { if (type[name]===undefined) type[name]=x; else showError(new Error(`${type.name}.${name} already exists.`)); };
 addPropertyF(Object, 'get', o => o!==null && typeof o==='object' ? o : showError(new Error(`Expected object, but it was:${fancyTypeof(o,1)}`)) );
 addPropertyF(Object, 'getKeys', o => Object.keys(Object.get(o)) );
@@ -112,7 +113,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     return expA.join('\n');
   };
 
-  const getMustNotDisruptProd = () => isLive && os.hostname().includes('prod') && os.uptime() > maxProdRestartUptimeSecs;
+  const getMustNotDisruptUsers = () => isLive && isUsersHost && os.uptime() > maxUsersHostRestartUptimeSecs;
 
   const restartVpnAndRelatedServicesP = async () => {
     for (let i=0; i<3; ++i) {
@@ -124,10 +125,10 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
     }
     // restart services that are affected by VPN
     const [ _retCode, haveServicesA, _errA ] = await getCmdDataP('systemctl', ['list-units', '--all'], { capture:/([\w-]+)\.service/, verbosity:1, passthru:false });
-    const keepRunningServicesA = getMustNotDisruptProd() ? prodKeepRunningServicesA : [];
+    const keepRunningServicesA = getMustNotDisruptUsers() ? usersHostKeepRunningServicesA : [];
     const restartServicesA = haveServicesA.filter( haveService => otherPossibleServicesA.includes(haveService) && !keepRunningServicesA.includes(haveService) );
     const keptRunningServicesA = haveServicesA.filter( haveService => keepRunningServicesA.includes(haveService) );
-    if (keptRunningServicesA.length!==0) console.log(colors.yellow(`Prod: not restarting ${keptRunningServicesA.join(', ')} so users aren't disrupted, restart manually if needed.`));
+    if (keptRunningServicesA.length!==0) console.log(colors.yellow(`Prod/demo: not restarting ${keptRunningServicesA.join(', ')} so users aren't disrupted, restart manually if needed.`));
     const restartNotNginxServicesA = restartServicesA.filter( haveService => haveService!=='nginx' );
     if (restartNotNginxServicesA.length!==0) await getCmdDataP('systemctl', ['restart'].concat(restartNotNginxServicesA), { verbosity:0, rejectOnError:false });
     if (restartServicesA.includes('nginx')) {
@@ -177,7 +178,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
         updatedEnvFileCount += writeEnvFileIfChanged(path.join(custEnvDir, `${appName}_vars.sh`), makeBashStringExportingEnvVars(appExtraO))
      });
     });
-    if (updatedEnvFileCount!==0 && getMustNotDisruptProd()) console.log(colors.yellow('Prod: env vars updated, the webapp uses them once a sysadmin restarts it.'));
+    if (updatedEnvFileCount!==0 && getMustNotDisruptUsers()) console.log(colors.yellow('Prod/demo: env vars updated, the webapp uses them once a sysadmin restarts it.'));
     // the rest is VPN related
     const outA = getAutoGenA(dataO).concat(['[Interface]', `#My (client IP and key) - ${nameLabel}`, `Address = ${vpnIp}/32`, `PrivateKey = ${PrivateKey}`]);
     if (MTU) outA.push(`MTU = ${MTU}`);
