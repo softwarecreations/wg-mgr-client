@@ -246,7 +246,7 @@ addPrototypeF(String, 'firstMatch', function(regex, ifNotFound) {
   };
 
   const mongoshP = async (label, dbName, mongoshArgsA=[]) => { // mongoshArgsA are passed through to mongosh, eg --quiet --eval '...'
-    if (dbName && dbName.includes('<') || dbName.includes('>')) throw new Error(`Provide an actual dbname.`);
+    if (dbName?.includes('<') || dbName?.includes('>')) throw new Error(`Provide an actual dbname.`);
     const { dataO } = await getDataOP();
     const { otherNodeIpsA, otherNodeLabelsA } = dataO;
     const otherNodeIndex = otherNodeLabelsA.indexOf(label);
